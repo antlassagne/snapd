@@ -29,6 +29,7 @@ import (
 	"github.com/snapcore/snapd/client"
 	"github.com/snapcore/snapd/i18n"
 	"github.com/snapcore/snapd/jsonutil"
+	"github.com/snapcore/snapd/logger"
 	"github.com/snapcore/snapd/overlord/auth"
 	"github.com/snapcore/snapd/overlord/hookstate/ctlcmd"
 )
@@ -41,7 +42,7 @@ var (
 	}
 )
 
-var ctlcmdRun = ctlcmd.Run
+var ctlcmdRun = ctlcmd.RunWithSecurityTag
 
 func runSnapctl(c *Command, r *http.Request, user *auth.UserState) Response {
 	var snapctlPostData client.SnapCtlPostData
@@ -78,7 +79,14 @@ func runSnapctl(c *Command, r *http.Request, user *auth.UserState) Response {
 		features = strings.Split(header, ",")
 	}
 
-	stdout, stderr, changeID, err := ctlcmdRun(context, snapctlPostData.Args, ucred.Uid, features)
+	// The context cookie identifies the snap, not the calling application.
+	// Most commands do not need the peer tag; commands that do must handle
+	// its absence without changing the behavior of unrelated callers.
+	peer, err := ucred.SecurityTag()
+	if err != nil {
+		logger.Debugf("cannot determine snapctl caller security tag: %v", err)
+	}
+	stdout, stderr, changeID, err := ctlcmdRun(context, snapctlPostData.Args, ucred.Uid, features, peer)
 	if err != nil {
 		if e, ok := err.(*ctlcmd.UnsuccessfulError); ok {
 			result := map[string]any{
