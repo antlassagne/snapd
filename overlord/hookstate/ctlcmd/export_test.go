@@ -76,6 +76,12 @@ func MockKmodUnloadModule(f func(string) error) (restore func()) {
 	return r
 }
 
+func MockNvidiaSetupDeviceNodes(f func() error) (restore func()) {
+	r := testutil.Backup(&nvidiaSetupDeviceNodes)
+	nvidiaSetupDeviceNodes = f
+	return r
+}
+
 func MockServicestateControlFunc(f func(*state.State, []*snap.AppInfo, *servicestate.Instruction, *user.User, *servicestate.Flags, *hookstate.Context) ([]*state.TaskSet, error)) (restore func()) {
 	old := servicestateControl
 	servicestateControl = f
