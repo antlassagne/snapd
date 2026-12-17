@@ -40,6 +40,16 @@ type Specification struct {
 	// dirsToLinkToTarget is a map from directories to maps of symlink
 	// names to their target file.
 	dirsToLinkToTarget map[string]SymlinkToTarget
+	componentCommands  map[string]bool
+}
+
+// TrackComponentCommand registers a single command for cleanup in the shared
+// snap binaries directory. Call it from the permanent system plug callback.
+func (spec *Specification) TrackComponentCommand(name string) {
+	if spec.componentCommands == nil {
+		spec.componentCommands = make(map[string]bool)
+	}
+	spec.componentCommands[name] = true
 }
 
 type SymlinkToTarget map[string]string

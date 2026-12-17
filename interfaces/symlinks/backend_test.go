@@ -276,6 +276,30 @@ func (s *backendSuite) TestTwoPlugs(c *C) {
 	checkSymlink(c, "/snap/somesnap2/1/target2.so", "/usr/lib/foo2/bar2.so")
 }
 
+func (s *backendSuite) TestSharedCommandDirectory(c *C) {
+	var tracked []string
+	iface := &ifacetest.TestSymlinksInterface{
+		TestInterface: ifacetest.TestInterface{
+			InterfaceName: "some-driver-libs",
+			SymlinksConnectedPlugCallback: func(spec *symlinks.Specification, plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) error {
+				return spec.AddSymlink("/usr/bin/snap", filepath.Join(dirs.SnapBinariesDir, "other"))
+			},
+		},
+		DirectoriesCallback: func() []string { return tracked },
+	}
+	c.Assert(s.Repo.AddInterface(iface), IsNil)
+	appSet, plugs := s.mockPlugs(c, someConsumer, []string{"some-driver-libs"})
+	_, slot := s.mockSlot(c, someProvider1, "some-driver-libs")
+	_, err := s.Repo.Connect(interfaces.NewConnRef(plugs[0], slot), nil, nil, nil, nil, nil)
+	c.Assert(err, IsNil)
+	setup := func() error {
+		return s.Backend.Setup(appSet, interfaces.ConfinementOptions{}, interfaces.SetupContext{}, s.Repo, nil)
+	}
+	c.Check(setup(), ErrorMatches, `internal error: unregistered component command "other"`)
+	tracked = []string{dirs.SnapBinariesDir}
+	c.Check(setup(), ErrorMatches, `internal error: cannot track the entire snap binaries directory`)
+}
+
 func (s *backendSuite) TestUnregisteredDirectory(c *C) {
 	// Add callback and register the interface
 	iface := &ifacetest.TestSymlinksInterface{

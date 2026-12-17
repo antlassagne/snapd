@@ -155,7 +155,7 @@ func (s *CudaDriverLibsInterfaceSuite) TestCudaToolLinks(c *C) {
 		c.Assert(spec.AddConnectedPlug(s.iface, s.plug, slot), IsNil)
 		if n == 1 {
 			c.Check(spec.Symlinks(), DeepEquals, map[string]symlinks.SymlinkToTarget{
-				filepath.Join(dirs.GlobalRootDir, "var/lib/snapd/export/cuda-bin"): {
+				dirs.SnapBinariesDir: {
 					"nvidia-smi":       filepath.Join(bin, "nvidia-smi"),
 					"nvidia-debugdump": filepath.Join(bin, "nvidia-debugdump"),
 				},
@@ -194,12 +194,29 @@ func (s *CudaDriverLibsInterfaceSuite) TestCudaToolDisconnect(c *C) {
 	c.Assert(setup(), ErrorMatches, ".*must be a regular executable.*")
 	c.Assert(os.Remove(tool), IsNil)
 	c.Assert(os.WriteFile(tool, nil, 0755), IsNil)
+	link := filepath.Join(dirs.SnapBinariesDir, "nvidia-smi")
+	c.Assert(os.MkdirAll(dirs.SnapBinariesDir, 0755), IsNil)
+	unrelated := filepath.Join(dirs.SnapBinariesDir, "unrelated")
+	c.Assert(os.Symlink(tool, unrelated), IsNil)
+	debug := filepath.Join(dirs.SnapBinariesDir, "nvidia-debugdump")
+	c.Assert(os.WriteFile(filepath.Join(bin, "nvidia-debugdump"), nil, 0755), IsNil)
+	c.Assert(os.Symlink("other.app", debug), IsNil)
+	c.Assert(os.WriteFile(link, []byte("existing"), 0755), IsNil)
 	c.Assert(setup(), IsNil)
-	link := filepath.Join(dirs.SnapExportDirUnder(dirs.GlobalRootDir), "cuda-bin/nvidia-smi")
+	c.Check(link, testutil.FileEquals, "existing")
+	c.Assert(os.Remove(link), IsNil)
+	c.Assert(setup(), IsNil)
+	c.Check(link, testutil.SymlinkTargetEquals, tool)
+	// Simulate a stale link to a previous, already unmounted revision.
+	old := filepath.Join(snap.ComponentMountDir("comp1", snap.R("x1"), "cuda-provider"), "usr/bin/nvidia-smi")
+	c.Assert(osutil.AtomicSymlink(old, link), IsNil)
+	c.Assert(setup(), IsNil)
 	c.Check(link, testutil.SymlinkTargetEquals, tool)
 	c.Assert(repo.Disconnect(ref.PlugRef.Snap, ref.PlugRef.Name, ref.SlotRef.Snap, ref.SlotRef.Name), IsNil)
 	c.Assert(setup(), IsNil)
 	c.Check(link, testutil.LFileAbsent)
+	c.Check(debug, testutil.SymlinkTargetEquals, "other.app")
+	c.Check(unrelated, testutil.SymlinkTargetEquals, tool)
 }
 
 func (s *CudaDriverLibsInterfaceSuite) TestSanitizeSlotError(c *C) {

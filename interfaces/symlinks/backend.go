@@ -29,11 +29,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/snapcore/snapd/dirs"
 	"github.com/snapcore/snapd/interfaces"
 	"github.com/snapcore/snapd/logger"
 	"github.com/snapcore/snapd/osutil"
+	"github.com/snapcore/snapd/snap"
 	"github.com/snapcore/snapd/snap/naming"
 	"github.com/snapcore/snapd/timings"
 )
@@ -132,6 +134,57 @@ func (b *Backend) removeUnwantedInDir(dir string, entries []os.DirEntry, activeL
 	return nil
 }
 
+// Match revisioned component binaries even after their mounts are gone.
+// In particular, a snap launcher or relative alias is never ours to remove.
+func isComponentCommand(target, name string) bool {
+	rel, err := filepath.Rel(dirs.SnapMountDir, target)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, "/")
+	// <instance>/components/mnt/<component>/<revision>/usr/bin/<name>
+	if len(parts) != 8 || naming.ValidateInstance(parts[0]) != nil || naming.ValidateSnap(parts[3]) != nil {
+		return false
+	}
+	rev, err := snap.ParseRevision(parts[4])
+	if err != nil || rev.Unset() {
+		return false
+	}
+	mount := snap.ComponentMountDir(parts[3], rev, naming.InstanceName(parts[0]))
+	return target == filepath.Join(mount, "usr/bin", name)
+}
+
+func ensureComponentCommand(name, target string) error {
+	if naming.ValidateApp(name) != nil || (target != "" && !isComponentCommand(target, name)) {
+		return fmt.Errorf("internal error: invalid component command %q -> %q", name, target)
+	}
+	path := filepath.Join(dirs.SnapBinariesDir, name)
+	old, err := os.Readlink(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if target == "" {
+			return nil
+		}
+		if err := os.MkdirAll(dirs.SnapBinariesDir, 0755); err != nil {
+			return err
+		}
+		return os.Symlink(target, path)
+	}
+	if errors.Is(err, syscall.EINVAL) || (err == nil && !isComponentCommand(old, name)) {
+		// Leave existing commands alone without breaking library export.
+		if target != "" {
+			logger.Noticef("cannot export component command %q: already in use", path)
+		}
+		return nil
+	}
+	if err != nil || old == target {
+		return err
+	}
+	if target == "" {
+		return os.Remove(path)
+	}
+	return osutil.AtomicSymlink(target, path)
+}
+
 func (b *Backend) ensureSymlinks(spec *Specification, symlinkDirs map[string]bool) error {
 	// Setup symlinks only if the snap has plugs that require it. For the
 	// moment this is only the system snap.
@@ -139,9 +192,26 @@ func (b *Backend) ensureSymlinks(spec *Specification, symlinkDirs map[string]boo
 		return nil
 	}
 
+	if symlinkDirs[dirs.SnapBinariesDir] {
+		return fmt.Errorf("internal error: cannot track the entire snap binaries directory")
+	}
 	for lnDir := range spec.dirsToLinkToTarget {
+		if lnDir == dirs.SnapBinariesDir {
+			for name := range spec.dirsToLinkToTarget[lnDir] {
+				if !spec.componentCommands[name] {
+					return fmt.Errorf("internal error: unregistered component command %q", name)
+				}
+			}
+			continue
+		}
 		if _, ok := symlinkDirs[lnDir]; !ok {
 			return fmt.Errorf("internal error: %s not in any registered symlinks directory", lnDir)
+		}
+	}
+
+	for name := range spec.componentCommands {
+		if err := ensureComponentCommand(name, spec.dirsToLinkToTarget[dirs.SnapBinariesDir][name]); err != nil {
+			return err
 		}
 	}
 

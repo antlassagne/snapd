@@ -119,15 +119,19 @@ func cudaToolSources(slot interfaces.Attrer, info *snap.Info) ([]string, error) 
 	return sources, nil
 }
 
-var _ = interfaces.SymlinksUser(&cudaDriverLibsInterface{})
 var _ = symlinks.ConnectedPlugCallback(&cudaDriverLibsInterface{})
 
-func cudaToolDir() string {
-	return filepath.Join(dirs.SnapExportDirUnder(dirs.GlobalRootDir), "cuda-bin")
-}
+var cudaToolNames = []string{"nvidia-smi", "nvidia-debugdump"}
 
-func (iface *cudaDriverLibsInterface) TrackedDirectories() []string {
-	return []string{cudaToolDir()}
+// Track individual commands even on disconnect. The toolkit needs the real
+// binaries, not snap launchers, and the rest of /snap/bin belongs to others.
+func (iface *cudaDriverLibsInterface) SymlinksPermanentPlug(spec *symlinks.Specification, plug *snap.PlugInfo) error {
+	if release.OnClassic {
+		for _, name := range cudaToolNames {
+			spec.TrackComponentCommand(name)
+		}
+	}
+	return nil
 }
 
 func (iface *cudaDriverLibsInterface) SymlinksConnectedPlug(spec *symlinks.Specification, plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) error {
@@ -163,7 +167,7 @@ func (iface *cudaDriverLibsInterface) SymlinksConnectedPlug(spec *symlinks.Speci
 			return fmt.Errorf("CUDA tool directory %q must be a real directory", dir)
 		}
 	}
-	for _, name := range []string{"nvidia-smi", "nvidia-debugdump"} {
+	for _, name := range cudaToolNames {
 		path := filepath.Join(bin, name)
 		fi, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -175,7 +179,7 @@ func (iface *cudaDriverLibsInterface) SymlinksConnectedPlug(spec *symlinks.Speci
 		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0111 == 0 {
 			return fmt.Errorf("CUDA tool %q must be a regular executable", path)
 		}
-		if err := spec.AddSymlink(path, filepath.Join(cudaToolDir(), name)); err != nil {
+		if err := spec.AddSymlink(path, filepath.Join(dirs.SnapBinariesDir, name)); err != nil {
 			return err
 		}
 	}
