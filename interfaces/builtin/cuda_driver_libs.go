@@ -20,12 +20,19 @@
 package builtin
 
 import (
+	"errors"
+	"fmt"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 
+	"github.com/snapcore/snapd/dirs"
 	"github.com/snapcore/snapd/interfaces"
 	"github.com/snapcore/snapd/interfaces/compatibility"
 	"github.com/snapcore/snapd/interfaces/configfiles"
 	"github.com/snapcore/snapd/interfaces/ldconfig"
+	"github.com/snapcore/snapd/interfaces/symlinks"
 	"github.com/snapcore/snapd/release"
 	"github.com/snapcore/snapd/snap"
 )
@@ -72,8 +79,107 @@ func (iface *cudaDriverLibsInterface) BeforePrepareSlot(slot *snap.SlotInfo) err
 		}}); err != nil {
 		return err
 	}
-	// Validate directories
-	return validateSourceDirs(slot, sourceDirAttr{attrName: "library-source", isOptional: false})
+	if err := validateSourceDirs(slot, sourceDirAttr{attrName: "library-source", isOptional: false}); err != nil {
+		return err
+	}
+	_, err := cudaToolSources(slot, slot.Snap)
+	return err
+}
+
+// Use the same components as library-source. The slot cannot choose host
+// command names or redirect the tools independently of the libraries.
+func cudaToolSources(slot interfaces.Attrer, info *snap.Info) ([]string, error) {
+	var enabled bool
+	if err := slot.Attr("expose-nvidia-tools", &enabled); err != nil && !errors.Is(err, snap.AttributeNotFoundError{}) {
+		return nil, err
+	}
+	if !enabled {
+		return nil, nil
+	}
+	if info.Type() != snap.TypeKernel {
+		return nil, fmt.Errorf("expose-nvidia-tools requires a kernel snap")
+	}
+	var libs []string
+	if err := slot.Attr("library-source", &libs); err != nil {
+		return nil, err
+	}
+	if len(libs) == 0 {
+		return nil, fmt.Errorf("expose-nvidia-tools requires a non-empty library-source")
+	}
+	var sources []string
+	for _, lib := range libs {
+		prefix, _, ok := strings.Cut(lib, ")/")
+		name := strings.TrimPrefix(prefix, "$SNAP_COMPONENT(")
+		comp := info.Components[name]
+		if !ok || name == prefix || comp == nil || comp.Type != snap.StandardComponent {
+			return nil, fmt.Errorf("expose-nvidia-tools requires standard component library sources, got %q", lib)
+		}
+		sources = append(sources, prefix+")/usr/bin")
+	}
+	return sources, nil
+}
+
+var _ = interfaces.SymlinksUser(&cudaDriverLibsInterface{})
+var _ = symlinks.ConnectedPlugCallback(&cudaDriverLibsInterface{})
+
+func cudaToolDir() string {
+	return filepath.Join(dirs.SnapExportDirUnder(dirs.GlobalRootDir), "cuda-bin")
+}
+
+func (iface *cudaDriverLibsInterface) TrackedDirectories() []string {
+	return []string{cudaToolDir()}
+}
+
+func (iface *cudaDriverLibsInterface) SymlinksConnectedPlug(spec *symlinks.Specification, plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) error {
+	if !release.OnClassic {
+		return nil
+	}
+	sources, err := cudaToolSources(slot, slot.Snap())
+	if err != nil {
+		return err
+	}
+	installed := slot.AppSet().ExpandSliceSnapVariablesInRootfs(sources)
+	if len(installed) == 0 {
+		return nil
+	}
+	bin := installed[0]
+	// A second installed stream is ambiguous. Withdraw the tools rather
+	// than guessing a winner or blocking a component transition.
+	for _, dir := range installed[1:] {
+		if dir != bin {
+			return nil
+		}
+	}
+	// Both directories must be part of the revisioned payload too.
+	for _, dir := range []string{filepath.Dir(bin), bin} {
+		fi, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("CUDA tool directory %q must be a real directory", dir)
+		}
+	}
+	for _, name := range []string{"nvidia-smi", "nvidia-debugdump"} {
+		path := filepath.Join(bin, name)
+		fi, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0111 == 0 {
+			return fmt.Errorf("CUDA tool %q must be a regular executable", path)
+		}
+		if err := spec.AddSymlink(path, filepath.Join(cudaToolDir(), name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (iface *cudaDriverLibsInterface) LdconfigConnectedPlug(spec *ldconfig.Specification, plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) error {
